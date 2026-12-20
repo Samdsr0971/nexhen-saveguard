@@ -47,7 +47,8 @@ enum list_kind : int32_t {
   LIST_PKGS,
   LIST_QUEUE,
   LIST_CHEATS,
-  LIST_VERSIONS
+  LIST_VERSIONS,
+  LIST_SAVEGUARD
 };
 
 enum action_kind : int32_t {

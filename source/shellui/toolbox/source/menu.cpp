@@ -193,6 +193,9 @@ void append_page(XMLDocument &doc, XMLElement *list, const char *page) {
   if (!strcmp(page, "id_plugins"))
     append_plugins(doc, list);
 
+  if (!strcmp(page, "id_saveguard"))
+    append_saveguard(doc, list);
+
   if (!strcmp(page, "id_cheats"))
     append_cheats(doc, list);
 

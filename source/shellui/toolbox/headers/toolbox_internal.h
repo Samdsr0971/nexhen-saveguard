@@ -323,9 +323,8 @@ inline constexpr ToolboxItem toolbox_items[] = {
      "The console's own debug settings", "wrench"},
     {"", "id_button_update_toolbox", "Update " NAME_SYM, "button",
      "Checks for and installs updates", "update"},
-    {"", "id_saveguard", "SaveGuard", "button",
-     "Back up all game saves to /data/nexHEN/SaveGuard (copy only)",
-     "download"},
+    {"", "id_saveguard", "SaveGuard", "setting_list",
+     "Choose games, then back up their saves (copy only)", "download"},
     {"", "id_credits", "About", "setting_list", "Version, credits and support",
      "about"},
     {"id_credits", "id_about_credits", "Credits", "setting_list",
@@ -402,6 +401,8 @@ void append_payloads(XMLDocument &doc, XMLElement *list, bool automatic,
 bool payload_manager_path(const std::string &path);
 bool has_manager_payloads();
 void append_plugins(XMLDocument &doc, XMLElement *list);
+void append_saveguard(XMLDocument &doc, XMLElement *list);
+bool saveguard_row_press(const std::string &id, const std::string &value);
 
 std::vector<InstalledTitle> read_title_list();
 

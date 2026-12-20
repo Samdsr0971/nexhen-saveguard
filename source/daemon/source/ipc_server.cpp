@@ -29,6 +29,7 @@ along with this program; see the file COPYING. If not, see
 
 #include <climits>
 #include <poll.h>
+#include <set>
 
 #define ETAHEN_JB_PACKET 2576
 
@@ -457,6 +458,8 @@ Reply package_install(Request &request) {
   return done(queued, message);
 }
 
+std::string saveguard_titles();
+
 Reply catalogue(Request &request) {
   bool refresh = request.has(1) && request.flag(1);
 
@@ -484,9 +487,12 @@ Reply catalogue(Request &request) {
 
   case LIST_VERSIONS:
     return ok(title_versions());
+
+  case LIST_SAVEGUARD:
+    return ok(saveguard_titles());
   }
 
-  return fail("Expected a list kind from 0 to 5");
+  return fail("Expected a list kind from 0 to 6");
 }
 
 bool number_arg(const Request &request, size_t index, int32_t &number) {
@@ -586,7 +592,8 @@ bool saveguard_copy_file(const std::string &src, const std::string &dst) {
 }
 
 void saveguard_copy_tree(const std::string &src, const std::string &dst,
-                        unsigned &files, unsigned &failed) {
+                        unsigned &files, unsigned &failed,
+                        const std::set<std::string> *only_titles = nullptr) {
   DIR *dir = opendir(src.c_str());
 
   if (!dir)
@@ -602,6 +609,9 @@ void saveguard_copy_tree(const std::string &src, const std::string &dst,
     std::string name = entry->d_name;
 
     if (name == "." || name == "..")
+      continue;
+
+    if (only_titles && !only_titles->empty() && !only_titles->count(name))
       continue;
 
     std::string from = src + "/" + name;
@@ -626,7 +636,23 @@ void saveguard_copy_tree(const std::string &src, const std::string &dst,
   closedir(dir);
 }
 
-void *saveguard_thread(void *) {
+void *saveguard_thread(void *arg) {
+  std::string selected_csv = arg ? *static_cast<std::string *>(arg) : "";
+  delete static_cast<std::string *>(arg);
+  std::set<std::string> only_titles;
+
+  for (size_t pos = 0; pos < selected_csv.size();) {
+    size_t comma = selected_csv.find(',', pos);
+    std::string id = selected_csv.substr(
+        pos, comma == std::string::npos ? std::string::npos : comma - pos);
+
+    if (!id.empty())
+      only_titles.insert(id);
+    if (comma == std::string::npos)
+      break;
+    pos = comma + 1;
+  }
+
   char stamp[32];
   time_t now = time(nullptr);
   struct tm tm_value;
@@ -643,6 +669,9 @@ void *saveguard_thread(void *) {
   FILE *log = dest_ok ? fopen((dest + "/saveguard.log").c_str(), "w") : nullptr;
 
   saveguard_log(log, "SaveGuard backup " + std::string(stamp));
+  saveguard_log(log, "selected: " +
+                         (only_titles.empty() ? std::string("all games")
+                                              : selected_csv));
   saveguard_log(log, "destination: " + dest +
                          (dest_ok ? "" : " (COULD NOT CREATE)"));
 
@@ -685,7 +714,8 @@ void *saveguard_thread(void *) {
 
       unsigned before = files, failed_before = failed;
 
-      saveguard_copy_tree(src, dest + "/" + id + "/" + kind, files, failed);
+      saveguard_copy_tree(src, dest + "/" + id + "/" + kind, files,
+                              failed, &only_titles);
       saveguard_log(log, "copied " + std::to_string(files - before) +
                              " files, " +
                              std::to_string(failed - failed_before) +
@@ -713,10 +743,49 @@ void *saveguard_thread(void *) {
   return nullptr;
 }
 
-bool saveguard_start() {
-  pthread_t thread;
+std::string saveguard_titles() {
+  std::set<std::string> titles;
 
-  if (pthread_create(&thread, nullptr, saveguard_thread, nullptr) != 0)
+  if (DIR *home = opendir("/user/home")) {
+    while (dirent *user = readdir(home)) {
+      std::string id = user->d_name;
+
+      if (id == "." || id == "..")
+        continue;
+
+      for (const char *kind :
+           {"savedata_prospero", "savedata_prospero_meta", "savedata",
+            "savedata_meta"}) {
+        std::string src = "/user/home/" + id + "/" + kind;
+
+        if (DIR *dir = opendir(src.c_str())) {
+          while (dirent *entry = readdir(dir)) {
+            std::string name = entry->d_name;
+
+            if (name != "." && name != ".." && name.size() == 9)
+              titles.insert(name);
+          }
+          closedir(dir);
+        }
+      }
+    }
+    closedir(home);
+  }
+
+  std::string out;
+
+  for (const std::string &title : titles)
+    out += title + "\n";
+
+  return out;
+}
+
+bool saveguard_start(const std::string &selected_csv = "") {
+  pthread_t thread;
+  auto *arg = new std::string(selected_csv);
+
+  if (pthread_create(&thread, nullptr, saveguard_thread, arg) != 0) {
+    delete arg;
     return false;
 
   pthread_detach(thread);
@@ -791,9 +860,14 @@ Reply action(Request &request) {
                ? ok("saved")
                : fail("Invalid or duplicate payload filename");
 
-  case ACTION_SAVEGUARD_BACKUP:
-    return saveguard_start() ? ok("started")
+  case ACTION_SAVEGUARD_BACKUP: {
+    std::string selected;
+
+    text_arg(request, 1, selected);
+
+    return saveguard_start(selected) ? ok("started")
                              : fail("SaveGuard could not start");
+  }
 
   case ACTION_PKG_QUEUE_REMOVE:
     if (!request.has(1))

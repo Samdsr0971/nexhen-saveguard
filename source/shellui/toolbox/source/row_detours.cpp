@@ -413,9 +413,8 @@ int on_press_detour(MonoObject *Instance, MonoObject *element, MonoObject *e) {
 
     if (folder_draft_commit())
       close_folder_pages(editing ? 1 : 2);
-  } else if (id == "id_saveguard") {
-    if (!ipc_send(ACTION, {(int32_t)ACTION_SAVEGUARD_BACKUP}))
-      notify("SaveGuard could not start");
+  } else if (saveguard_row_press(id, value)) {
+    // Handled by SaveGuard (game toggles / backup buttons).
   } else if (id == "id_button_update_toolbox") {
     ipc_send(ACTION, {(int32_t)ACTION_UPDATE});
   } else if (id == "id_datetime_update") {
