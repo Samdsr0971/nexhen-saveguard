@@ -28,6 +28,7 @@ along with this program; see the file COPYING. If not, see
 #include "system_includes.h"
 
 #include <climits>
+#include <mutex>
 #include <poll.h>
 #include <set>
 
@@ -526,10 +527,79 @@ Reply restart(bool daemon) {
 // SaveGuard: copy-only backup of game saves. Never deletes or overwrites
 // the originals; each run writes a new timestamped folder under
 // /data/nexHEN/SaveGuard/.
+//
+// Reading another title's saves needs the save-data authid: with the
+// daemon's normal credentials /user/home is not readable, which made
+// v1.1 create an empty folder and copy nothing. Like other save backup
+// payloads, elevate to the save authid (full caps, no jaildir) for the
+// scan/copy, then restore the daemon's own credentials.
+namespace {
+std::mutex saveguard_mutex;
+
+struct SaveGuardCreds {
+  bool active = false;
+#ifdef __PROSPERO__
+  uint64_t authid = 0;
+  uint8_t caps[16] = {};
+  intptr_t jaildir = 0;
+#endif
+
+  void elevate(FILE *log);
+  void restore(FILE *log);
+};
+} // namespace
+
+void saveguard_log(FILE *log, const std::string &line) {
+  if (log) {
+    fputs(line.c_str(), log);
+    fputc('\n', log);
+    fflush(log);
+  }
+}
+
+void SaveGuardCreds::elevate(FILE *log) {
+#ifdef __PROSPERO__
+  constexpr uint64_t kSaveAuthId = 0x4800000000000010ULL;
+  const pid_t me = getpid();
+
+  authid = kernel_get_ucred_authid(me);
+  kernel_get_ucred_caps(me, caps);
+  jaildir = kernel_get_proc_jaildir(me);
+
+  uint8_t full_caps[16];
+  memset(full_caps, 0xFF, sizeof(full_caps));
+  kernel_set_ucred_authid(me, kSaveAuthId);
+  kernel_set_ucred_caps(me, full_caps);
+  kernel_set_proc_rootdir(me, kernel_get_root_vnode());
+  kernel_set_proc_jaildir(me, 0);
+  active = true;
+
+  char line[160];
+  snprintf(line, sizeof(line),
+           "credentials: authid 0x%llx -> 0x%llx (save authid), jaildir %lld -> 0",
+           (unsigned long long)authid, (unsigned long long)kSaveAuthId,
+           (long long)jaildir);
+  saveguard_log(log, line);
+#else
+  saveguard_log(log, "credentials: no authid elevation on this platform");
+#endif
+}
+
+void SaveGuardCreds::restore(FILE *log) {
+#ifdef __PROSPERO__
+  if (!active)
+    return;
+
+  const pid_t me = getpid();
+  kernel_set_ucred_authid(me, authid);
+  kernel_set_ucred_caps(me, caps);
+  kernel_set_proc_jaildir(me, jaildir);
+  active = false;
+  saveguard_log(log, "credentials: daemon credentials restored");
+#endif
+}
+
 bool saveguard_mkdir(const std::string &path) {
-  // mkdir -p: the old code only created the leaf folder, so copying to
-  // <dest>/<user>/<kind> always failed (parents missing) and SaveGuard
-  // reported "no save files found" without creating any folder.
   std::string current;
 
   for (size_t i = 0; i <= path.size(); i++) {
@@ -548,58 +618,109 @@ bool saveguard_mkdir(const std::string &path) {
   return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-void saveguard_log(FILE *log, const std::string &line) {
-  if (log) {
-    fputs(line.c_str(), log);
-    fputc('\n', log);
-    fflush(log);
-  }
+std::string saveguard_upper(std::string text) {
+  for (char &c : text)
+    c = toupper((unsigned char)c);
+
+  return text;
 }
 
-bool saveguard_copy_file(const std::string &src, const std::string &dst) {
-  FILE *in = fopen(src.c_str(), "rb");
+bool saveguard_title_wanted(const std::set<std::string> *only_titles,
+                            const std::string &name) {
+  if (!only_titles || only_titles->empty())
+    return true;
 
-  if (!in)
-    return false;
+  const std::string upper = saveguard_upper(name);
 
-  FILE *out = fopen(dst.c_str(), "wb");
+  for (const std::string &title : *only_titles) {
+    const std::string wanted = saveguard_upper(title);
 
-  if (!out) {
-    fclose(in);
-    return false;
+    if (upper == wanted || upper.rfind(wanted + "_", 0) == 0)
+      return true;
   }
 
-  char buffer[65536];
-  size_t count;
+  return false;
+}
+
+// Returns bytes copied, or -1 with errno preserved in *error.
+long long saveguard_copy_file(const std::string &src, const std::string &dst,
+                              int *error) {
+  int in = open(src.c_str(), O_RDONLY);
+
+  if (in < 0) {
+    *error = errno;
+    return -1;
+  }
+
+  int out = open(dst.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0777);
+
+  if (out < 0) {
+    *error = errno;
+    close(in);
+    return -1;
+  }
+
+  static thread_local char buffer[65536];
+  long long total = 0;
   bool ok = true;
 
-  while ((count = fread(buffer, 1, sizeof(buffer), in)) > 0) {
-    if (fwrite(buffer, 1, count, out) != count) {
+  for (;;) {
+    ssize_t count = read(in, buffer, sizeof(buffer));
+
+    if (count < 0) {
+      if (errno == EINTR)
+        continue;
+      *error = errno;
       ok = false;
       break;
     }
+    if (!count)
+      break;
+
+    ssize_t written = 0;
+
+    while (written < count) {
+      ssize_t chunk = write(out, buffer + written, (size_t)(count - written));
+
+      if (chunk < 0) {
+        if (errno == EINTR)
+          continue;
+        *error = errno;
+        ok = false;
+        break;
+      }
+      written += chunk;
+    }
+    if (!ok)
+      break;
+    total += count;
   }
 
-  if (ferror(in))
+  close(in);
+
+  if (close(out) != 0 && ok) {
+    *error = errno;
     ok = false;
+  }
 
-  fclose(in);
-
-  if (fclose(out) != 0)
-    ok = false;
-
-  return ok;
+  return ok ? total : -1;
 }
 
 void saveguard_copy_tree(const std::string &src, const std::string &dst,
-                        unsigned &files, unsigned &failed,
-                        const std::set<std::string> *only_titles = nullptr) {
+                         unsigned &files, unsigned &failed,
+                         unsigned long long &bytes, FILE *log,
+                         const std::set<std::string> *only_titles = nullptr,
+                         int depth = 0) {
   DIR *dir = opendir(src.c_str());
 
-  if (!dir)
+  if (!dir) {
+    saveguard_log(log, "cannot open folder " + src + ": " + strerror(errno));
+    failed++;
     return;
+  }
 
   if (!saveguard_mkdir(dst)) {
+    saveguard_log(log, "cannot create folder " + dst + ": " + strerror(errno));
     closedir(dir);
     failed++;
     return;
@@ -611,32 +732,73 @@ void saveguard_copy_tree(const std::string &src, const std::string &dst,
     if (name == "." || name == "..")
       continue;
 
-    if (only_titles && !only_titles->empty() && !only_titles->count(name))
+    if (!depth && !saveguard_title_wanted(only_titles, name)) {
+      saveguard_log(log, "skip (not selected): " + src + "/" + name);
       continue;
+    }
 
     std::string from = src + "/" + name;
     std::string to = dst + "/" + name;
     struct stat st;
 
-    if (stat(from.c_str(), &st) != 0) {
+    if (lstat(from.c_str(), &st) != 0) {
+      saveguard_log(log, "stat failed " + from + ": " + strerror(errno));
+      failed++;
+      continue;
+    }
+    if (S_ISLNK(st.st_mode) && stat(from.c_str(), &st) != 0) {
+      saveguard_log(log, "skip (broken link): " + from);
       failed++;
       continue;
     }
 
-    if (S_ISDIR(st.st_mode))
-      saveguard_copy_tree(from, to, files, failed);
-    else if (S_ISREG(st.st_mode)) {
-      if (saveguard_copy_file(from, to))
+    if (S_ISDIR(st.st_mode)) {
+      saveguard_copy_tree(from, to, files, failed, bytes, log, nullptr,
+                          depth + 1);
+    } else if (S_ISREG(st.st_mode)) {
+      int error = 0;
+      long long copied = saveguard_copy_file(from, to, &error);
+
+      if (copied >= 0) {
         files++;
-      else
+        bytes += (unsigned long long)copied;
+        saveguard_log(log, "copied " + std::to_string(copied) + " bytes: " +
+                               from + " -> " + to);
+      } else {
         failed++;
+        saveguard_log(log, "copy failed " + from + " -> " + to + ": " +
+                               strerror(error));
+      }
+    } else {
+      saveguard_log(log, "skip (not a regular file): " + from);
     }
   }
 
   closedir(dir);
 }
 
+void saveguard_list_folder(FILE *log, const std::string &path) {
+  DIR *dir = opendir(path.c_str());
+
+  if (!dir) {
+    saveguard_log(log, "list " + path + ": cannot open: " + strerror(errno));
+    return;
+  }
+
+  std::string names;
+
+  while (dirent *entry = readdir(dir)) {
+    std::string name = entry->d_name;
+
+    if (name != "." && name != "..")
+      names += (names.empty() ? "" : ", ") + name;
+  }
+  closedir(dir);
+  saveguard_log(log, "list " + path + ": " + (names.empty() ? "(empty)" : names));
+}
+
 void *saveguard_thread(void *arg) {
+  std::lock_guard<std::mutex> lock(saveguard_mutex);
   std::string selected_csv = arg ? *static_cast<std::string *>(arg) : "";
   delete static_cast<std::string *>(arg);
   std::set<std::string> only_titles;
@@ -647,7 +809,7 @@ void *saveguard_thread(void *arg) {
         pos, comma == std::string::npos ? std::string::npos : comma - pos);
 
     if (!id.empty())
-      only_titles.insert(id);
+      only_titles.insert(saveguard_upper(id));
     if (comma == std::string::npos)
       break;
     pos = comma + 1;
@@ -663,12 +825,11 @@ void *saveguard_thread(void *arg) {
   std::string root = std::string("/data/") + NAME + "/SaveGuard";
   std::string dest = root + "/" + stamp;
 
-  // Always create the timestamped folder, even if no saves are found,
-  // and leave a log inside it explaining what was scanned.
   bool dest_ok = saveguard_mkdir(dest);
   FILE *log = dest_ok ? fopen((dest + "/saveguard.log").c_str(), "w") : nullptr;
 
-  saveguard_log(log, "SaveGuard backup " + std::string(stamp));
+  saveguard_log(log, "SaveGuard backup " + std::string(stamp) +
+                         " (SaveGuard by Samdsr0971)");
   saveguard_log(log, "selected: " +
                          (only_titles.empty() ? std::string("all games")
                                               : selected_csv));
@@ -676,16 +837,27 @@ void *saveguard_thread(void *arg) {
                          (dest_ok ? "" : " (COULD NOT CREATE)"));
 
   unsigned files = 0, failed = 0;
+  unsigned long long bytes = 0;
 
-  // Real locations (PSDevWiki / backup payloads): PS5 saves live under
-  // /user/home/<user id>/savedata_prospero/<title id>, PS4 saves under
-  // savedata/<title id>; the *_meta trees hold their metadata. Copy all
-  // four, for every user. Copy only; originals are never touched.
+  // Probe with the daemon's own credentials first, so the log shows
+  // exactly why elevation is needed if it is.
+  saveguard_list_folder(log, "/user/home");
+
+  SaveGuardCreds creds;
+  creds.elevate(log);
+  saveguard_list_folder(log, "/user/home");
+
+  // PS5 saves: /user/home/<user id>/savedata_prospero/<title id>;
+  // PS4 saves: savedata/<title id>; *_meta trees hold metadata
+  // (savedata_meta nests titles under user/). Copy only.
   DIR *home = opendir("/user/home");
 
-  if (!home)
+  if (!home) {
     saveguard_log(log, std::string("cannot open /user/home: ") +
                            strerror(errno));
+    saveguard_list_folder(log, "/user");
+    saveguard_list_folder(log, "/");
+  }
 
   while (home && dest_ok) {
     dirent *user = readdir(home);
@@ -698,13 +870,32 @@ void *saveguard_thread(void *arg) {
     if (id == "." || id == "..")
       continue;
 
+    struct stat user_st;
+    std::string user_path = "/user/home/" + id;
+
+    if (stat(user_path.c_str(), &user_st) != 0 || !S_ISDIR(user_st.st_mode)) {
+      saveguard_log(log, "skip user entry (not a folder): " + user_path);
+      continue;
+    }
+
+    saveguard_log(log, "user: " + id);
+    saveguard_list_folder(log, user_path);
+
     for (const char *kind : {"savedata_prospero", "savedata_prospero_meta",
                              "savedata", "savedata_meta"}) {
-      std::string src = "/user/home/" + id + "/" + kind;
+      std::string src = user_path + "/" + kind;
+      std::string dst = dest + "/" + id + "/" + kind;
       struct stat st;
 
+      // PS4 metadata nests titles one level deeper: savedata_meta/user/.
+      if (!strcmp(kind, "savedata_meta") &&
+          stat((src + "/user").c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+        src += "/user";
+        dst += "/user";
+      }
+
       if (stat(src.c_str(), &st) != 0) {
-        saveguard_log(log, "skip (not found): " + src);
+        saveguard_log(log, "skip (not found): " + src + ": " + strerror(errno));
         continue;
       }
       if (!S_ISDIR(st.st_mode)) {
@@ -712,10 +903,11 @@ void *saveguard_thread(void *arg) {
         continue;
       }
 
+      saveguard_list_folder(log, src);
+
       unsigned before = files, failed_before = failed;
 
-      saveguard_copy_tree(src, dest + "/" + id + "/" + kind, files,
-                              failed, &only_titles);
+      saveguard_copy_tree(src, dst, files, failed, bytes, log, &only_titles);
       saveguard_log(log, "copied " + std::to_string(files - before) +
                              " files, " +
                              std::to_string(failed - failed_before) +
@@ -726,7 +918,10 @@ void *saveguard_thread(void *arg) {
   if (home)
     closedir(home);
 
+  creds.restore(log);
+
   saveguard_log(log, "total: " + std::to_string(files) + " files, " +
+                         std::to_string(bytes) + " bytes, " +
                          std::to_string(failed) + " failed");
 
   if (log)
@@ -738,13 +933,17 @@ void *saveguard_thread(void *arg) {
     notify("SaveGuard: backed up %u save files to %s (%u failed)", files,
            dest.c_str(), failed);
   else
-    notify("SaveGuard: no save files found; log in %s", dest.c_str());
+    notify("SaveGuard: no save files copied; log in %s", dest.c_str());
 
   return nullptr;
 }
 
 std::string saveguard_titles() {
+  std::lock_guard<std::mutex> lock(saveguard_mutex);
   std::set<std::string> titles;
+
+  SaveGuardCreds creds;
+  creds.elevate(nullptr);
 
   if (DIR *home = opendir("/user/home")) {
     while (dirent *user = readdir(home)) {
@@ -755,7 +954,7 @@ std::string saveguard_titles() {
 
       for (const char *kind :
            {"savedata_prospero", "savedata_prospero_meta", "savedata",
-            "savedata_meta"}) {
+            "savedata_meta/user", "savedata_meta"}) {
         std::string src = "/user/home/" + id + "/" + kind;
 
         if (DIR *dir = opendir(src.c_str())) {
@@ -763,7 +962,7 @@ std::string saveguard_titles() {
             std::string name = entry->d_name;
 
             if (name != "." && name != ".." && name.size() == 9)
-              titles.insert(name);
+              titles.insert(saveguard_upper(name));
           }
           closedir(dir);
         }
@@ -771,6 +970,8 @@ std::string saveguard_titles() {
     }
     closedir(home);
   }
+
+  creds.restore(nullptr);
 
   std::string out;
 
