@@ -7,11 +7,11 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with this program; if not, see the file COPYING. If not, see
+# along with this program; see the file COPYING. If not, see
 # <http://www.gnu.org/licenses/>.
 
 
@@ -53,7 +53,7 @@ jobs:
       - name: Checkout SDK
         uses: actions/checkout@v5
         with:
-          repository: ps5-payload-dev/sdk
+          repository: ps-payload-dev/sdk
           path: .sdk
 
       - name: Cache keys
@@ -66,14 +66,14 @@ jobs:
           sdk+="-$(gh release view -R ps5-payload-dev/pacbrew-repo --json tagName -q .tagName)"
           sdk+="-${{ hashFiles('.github/workflows/build.yml') }}"
           deps="$({
-            for repo in $(grep -oE 'ps5-payload-dev/[A-Za-z0-9_-]+' tools/prerequisites.sh | sort -u); do
+            for repo in $(grep -oE 'ps-payload-dev/[A-Za-z0-9_-]+' tools/prerequisites.sh | sort -u); do
               git ls-remote "https://github.com/$repo.git" HEAD
             done
             gh release view -R EchoStretch/kstuff-ng --json tagName -q .tagName
             cat tools/prerequisites.sh tools/deps.mk tools/hde64.patch
           } | sha256sum | cut -c1-16)"
           echo "sdk=sdk-$sdk" >> "$GITHUB_OUTPUT"
-          echo "deps=deps-$deps" >> "$GITHUB_OUTPUT"
+          echo "deps=deps-$sdk-$deps" >> "$GITHUB_OUTPUT"
           echo "${{ matrix.sdk_var }}=${{ runner.tool_cache }}/ps-payload-sdk/${{ matrix.console }}" >> "$GITHUB_ENV"
 
       - name: Restore SDK
@@ -140,35 +140,40 @@ jobs:
           path: ${{ runner.tool_cache }}/ps-payload-sdk/${{ matrix.console }}
           key: ${{ steps.keys.outputs.sdk }}
 
-      - name: Restore dependencies
-        id: deps
-        uses: actions/cache/restore@v4
+      - name: Cache dependencies
+        uses: actions/cache@v4
         with:
           path: |
             assets/deps
-            src/deps
-          key: ${{ steps.keys.outputs.deps }}-${{ matrix.platform }}
+            assets/${{ matrix.platform }}/*.elf
+            assets/${{ matrix.platform }}/*.bin
+            !assets/${{ matrix.platform }}/daemon.elf
+            !assets/${{ matrix.platform }}/shellui.elf
+            output/${{ matrix.platform }}/prerequisites
+          key: ${{ steps.keys.outputs.deps }}
 
-      - name: Build dependencies
-        if: steps.deps.outputs.cache-hit != 'true'
-        run: make -C src deps PLATFORM=${{ matrix.platform }}
+      - name: Fetch kstuff-ng
+        if: matrix.console == 'ps5'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p assets/PS5
+          gh release download -R EchoStretch/kstuff-ng -p kstuff.elf -O assets/PS5/kstuff-ng.elf --clobber
 
-      - name: Save dependencies
-        if: steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            assets/deps
-            src/deps
-          key: ${{ steps.keys.outputs.deps }}-${{ matrix.platform }}
+      - name: Build
+        run: ./source/build_project.sh ${{ matrix.console }} --no-color < /dev/null
 
-      - name: Build nexHEN
-        run: make PLATFORM=${{ matrix.platform }}
-
-      - name: Upload artifacts
+      - name: Upload build
         uses: actions/upload-artifact@v4
         with:
           name: nexHEN-${{ matrix.platform }}
           path: ${{ matrix.files }}
           if-no-files-found: error
-          compression-level: 9
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.console }}
+          path: output/*/logs
+          if-no-files-found: ignore
