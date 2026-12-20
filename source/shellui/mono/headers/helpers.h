@@ -196,6 +196,7 @@ void generate_payloads_menu_xml(std::string &xml_string);
 void generate_payloads_xml(std::string &xml_string, bool auto_load);
 void generate_manager_payloads_xml(std::string &xml_string);
 void generate_plugins_xml(std::string &xml_string);
+bool saveguard_row_press(const std::string &id, const std::string &value);
 void generate_cheats_xml(std::string &xml_string, bool shortcut);
 void generate_config_xml(std::string &xml_string);
 
