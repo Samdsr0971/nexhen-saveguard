@@ -787,6 +787,7 @@ bool saveguard_start(const std::string &selected_csv = "") {
   if (pthread_create(&thread, nullptr, saveguard_thread, arg) != 0) {
     delete arg;
     return false;
+  }
 
   pthread_detach(thread);
   notify("SaveGuard: backing up game saves...");

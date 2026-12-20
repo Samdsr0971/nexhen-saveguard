@@ -4,7 +4,7 @@
 
 #include "globals.h"
 #include "ipc.h"
-#include "log.h"
+#include "system.h"
 #include "system_includes.h"
 #include "xml.h"
 
