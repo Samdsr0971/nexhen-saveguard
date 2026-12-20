@@ -34,7 +34,7 @@ constexpr const char *credit_lines[] = {
     "idc   Joonie   Vortex   red_prig   Kernel Panic   TheMagịcalBlob",
     "Niels Lohmann   Lee Thomason   kokke   Lasse Collin   Igor Pavlov",
     "Tsuda Kageyu   Michael Maltsev   Andrey Unis   Vyacheslav Patkov",
-    "illusionyy   Bucanero   ... and everyone else <3"};
+    "illusionyy   Bucanero   Samdsr0971 (SaveGuard)   ... and everyone else <3"};
 
 constexpr const char *tester_lines[] = {
     "Thank you to everyone who tested " NAME_SYM " on their consoles.",
@@ -72,7 +72,7 @@ void append_about_page(XMLDocument &doc, XMLElement *list, const char *page) {
   if (!strcmp(page, "id_credits")) {
     lines.push_back(std::string("Thanks for choosing " NAME_SYM " ") +
                     version_name + " (build " + build_number +
-                    "), open-source by ItsJokerZz.");
+                    "), open-source by ItsJokerZz, SaveGuard by Samdsr0971.");
   } else if (!strcmp(page, "id_about_credits")) {
     lines.assign(std::begin(credit_lines), std::end(credit_lines));
   } else if (!strcmp(page, "id_about_testers")) {

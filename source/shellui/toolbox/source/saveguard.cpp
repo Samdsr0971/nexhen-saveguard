@@ -4,6 +4,7 @@
 
 #include "globals.h"
 #include "ipc.h"
+#include "log.h"
 #include "system_includes.h"
 #include "xml.h"
 
@@ -67,6 +68,9 @@ void append_saveguard(XMLDocument &doc, XMLElement *list) {
 bool saveguard_row_press(const std::string &id, const std::string &value) {
   if (id.rfind(kGamePrefix, 0) == 0) {
     std::string title_id = id.substr(strlen(kGamePrefix));
+
+    for (char &c : title_id)
+      c = toupper((unsigned char)c);
 
     if (value == "1")
       selected_games.insert(title_id);
