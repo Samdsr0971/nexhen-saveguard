@@ -160,6 +160,9 @@ jobs:
           mkdir -p assets/PS5
           gh release download -R EchoStretch/kstuff-ng -p kstuff.elf -O assets/PS5/kstuff-ng.elf --clobber
 
+      - name: Make scripts executable
+        run: chmod +x source/build_project.sh tools/*.sh
+
       - name: Build
         run: ./source/build_project.sh ${{ matrix.console }} --no-color < /dev/null
 
