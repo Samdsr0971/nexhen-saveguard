@@ -13,9 +13,14 @@ Pressing **SaveGuard** in the toolbox backs up all game saves:
 
 Each press creates a new timestamped backup folder, so old backups accumulate until you delete them yourself (e.g. via FTP). Restore is a manual copy back via FTP.
 
-## Changed files in this repo
+## Source in this repo
 
-This repository contains only the files changed from upstream nexHEN, plus this README:
+This repository contains the complete upstream nexHEN source
+([ItsJokerZz/nexHEN](https://github.com/ItsJokerZz/nexHEN), commit `b27d091`)
+with the SaveGuard changes applied on top. Binary image assets (PNG icons)
+are not included in this snapshot; take them from upstream if building.
+
+Files changed from upstream:
 
 - `source/shellui/toolbox/headers/toolbox_internal.h` — SaveGuard toolbox button
 - `source/shellui/toolbox/source/row_detours.cpp`, `items.cpp` — button handler
@@ -26,12 +31,10 @@ This repository contains only the files changed from upstream nexHEN, plus this 
 
 ## Build
 
-Clone upstream nexHEN, apply these changed files over it, then build with the
-ps-payload-dev SDK following the upstream build instructions. The PS5 build
-produces `nexHEN-PS5.elf`; send it to the ELF loader on port 9021.
-
-The prebuilt ELF binary is not included in this repository (binary files are
-not part of this snapshot); build it from source as above.
+Build with the ps-payload-dev SDK following the upstream build instructions
+(add the PNG icon assets from upstream first). The PS5 build produces
+`nexHEN-PS5.elf`; send it to the ELF loader on port 9021. A prebuilt ELF is
+attached to the GitHub Release.
 
 ## Status
 
