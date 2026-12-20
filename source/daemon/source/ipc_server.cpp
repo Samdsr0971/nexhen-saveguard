@@ -521,12 +521,33 @@ Reply restart(bool daemon) {
 // the originals; each run writes a new timestamped folder under
 // /data/nexHEN/SaveGuard/.
 bool saveguard_mkdir(const std::string &path) {
-  if (mkdir(path.c_str(), 0777) == 0)
-    return true;
+  // mkdir -p: the old code only created the leaf folder, so copying to
+  // <dest>/<user>/<kind> always failed (parents missing) and SaveGuard
+  // reported "no save files found" without creating any folder.
+  std::string current;
+
+  for (size_t i = 0; i <= path.size(); i++) {
+    if (i == path.size() || path[i] == '/') {
+      if (!current.empty() && current != "/") {
+        if (mkdir(current.c_str(), 0777) != 0 && errno != EEXIST)
+          return false;
+      }
+    }
+    if (i < path.size())
+      current += path[i];
+  }
 
   struct stat st;
 
   return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+void saveguard_log(FILE *log, const std::string &line) {
+  if (log) {
+    fputs(line.c_str(), log);
+    fputc('\n', log);
+    fflush(log);
+  }
 }
 
 bool saveguard_copy_file(const std::string &src, const std::string &dst) {
@@ -616,38 +637,78 @@ void *saveguard_thread(void *) {
   std::string root = std::string("/data/") + NAME + "/SaveGuard";
   std::string dest = root + "/" + stamp;
 
-  saveguard_mkdir(std::string("/data/") + NAME);
-  saveguard_mkdir(root);
+  // Always create the timestamped folder, even if no saves are found,
+  // and leave a log inside it explaining what was scanned.
+  bool dest_ok = saveguard_mkdir(dest);
+  FILE *log = dest_ok ? fopen((dest + "/saveguard.log").c_str(), "w") : nullptr;
+
+  saveguard_log(log, "SaveGuard backup " + std::string(stamp));
+  saveguard_log(log, "destination: " + dest +
+                         (dest_ok ? "" : " (COULD NOT CREATE)"));
 
   unsigned files = 0, failed = 0;
 
-  // PS5 saves live under /user/home/<user id>/savedata_prospero (PS5
-  // titles) and savedata (PS4 titles). Copy both, for every user.
-  if (DIR *home = opendir("/user/home")) {
-    while (dirent *user = readdir(home)) {
-      std::string id = user->d_name;
+  // Real locations (PSDevWiki / backup payloads): PS5 saves live under
+  // /user/home/<user id>/savedata_prospero/<title id>, PS4 saves under
+  // savedata/<title id>; the *_meta trees hold their metadata. Copy all
+  // four, for every user. Copy only; originals are never touched.
+  DIR *home = opendir("/user/home");
 
-      if (id == "." || id == "..")
+  if (!home)
+    saveguard_log(log, std::string("cannot open /user/home: ") +
+                           strerror(errno));
+
+  while (home && dest_ok) {
+    dirent *user = readdir(home);
+
+    if (!user)
+      break;
+
+    std::string id = user->d_name;
+
+    if (id == "." || id == "..")
+      continue;
+
+    for (const char *kind : {"savedata_prospero", "savedata_prospero_meta",
+                             "savedata", "savedata_meta"}) {
+      std::string src = "/user/home/" + id + "/" + kind;
+      struct stat st;
+
+      if (stat(src.c_str(), &st) != 0) {
+        saveguard_log(log, "skip (not found): " + src);
         continue;
-
-      for (const char *kind : {"savedata_prospero", "savedata"}) {
-        std::string src = "/user/home/" + id + "/" + kind;
-        struct stat st;
-
-        if (stat(src.c_str(), &st) == 0 && S_ISDIR(st.st_mode))
-          saveguard_copy_tree(src, dest + "/" + id + "/" + kind, files,
-                              failed);
       }
-    }
+      if (!S_ISDIR(st.st_mode)) {
+        saveguard_log(log, "skip (not a folder): " + src);
+        continue;
+      }
 
-    closedir(home);
+      unsigned before = files, failed_before = failed;
+
+      saveguard_copy_tree(src, dest + "/" + id + "/" + kind, files, failed);
+      saveguard_log(log, "copied " + std::to_string(files - before) +
+                             " files, " +
+                             std::to_string(failed - failed_before) +
+                             " failed: " + src);
+    }
   }
 
-  if (files)
+  if (home)
+    closedir(home);
+
+  saveguard_log(log, "total: " + std::to_string(files) + " files, " +
+                         std::to_string(failed) + " failed");
+
+  if (log)
+    fclose(log);
+
+  if (!dest_ok)
+    notify("SaveGuard: could not create %s", dest.c_str());
+  else if (files)
     notify("SaveGuard: backed up %u save files to %s (%u failed)", files,
            dest.c_str(), failed);
   else
-    notify("SaveGuard: no save files found to back up");
+    notify("SaveGuard: no save files found; log in %s", dest.c_str());
 
   return nullptr;
 }
