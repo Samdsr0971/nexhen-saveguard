@@ -555,7 +555,7 @@ require_assets() {
 }
 
 prerequisites_ps4() {
-    build_elfldr ps4 build/ps4/elfldr-ps4.bin:elfldr-ps4.bin build/ps4/elfldr-ps4.elf:elfldr-ps4.elf &&
+    build_elfldr ps4 build/ps4/elfldr_nxg-ps4.bin:elfldr-ps4.bin build/ps4/elfldr_nxg-ps4.elf:elfldr-ps4.elf &&
         build_service binldr "$BINLDR_REPO" Makefile.ps4 build/binldr.elf "" arg &&
         build_services ps4 &&
         require_assets elfldr-ps4.bin elfldr-ps4.elf binldr.elf ftpsrv.elf klogsrv.elf websrv.elf shsrv.elf \
@@ -569,6 +569,63 @@ prerequisites_ps5() {
         require_assets elfldr-ps5.elf ftpsrv.elf klogsrv.elf websrv.elf shsrv.elf rpcsrv.elf gdbsrv.elf \
             kstuff-ng.elf
 }
+
+# PNG assets are not in this repo snapshot; fetch missing ones from upstream.
+fetch_image_assets() {
+    local base="https://raw.githubusercontent.com/ItsJokerZz/nexHEN/b27d091830b069495e3f10465c2c45086f8e171e/source/bootstrapper"
+    local file
+    for file in \
+            assets/images/icons/icon_about.png \
+            assets/images/icons/icon_autoload.png \
+            assets/images/icons/icon_buttons.png \
+            assets/images/icons/icon_channel.png \
+            assets/images/icons/icon_cheats.png \
+            assets/images/icons/icon_clock.png \
+            assets/images/icons/icon_close.png \
+            assets/images/icons/icon_colors.png \
+            assets/images/icons/icon_disc.png \
+            assets/images/icons/icon_download.png \
+            assets/images/icons/icon_download_all.png \
+            assets/images/icons/icon_drive.png \
+            assets/images/icons/icon_eject.png \
+            assets/images/icons/icon_folder.png \
+            assets/images/icons/icon_folder_add.png \
+            assets/images/icons/icon_opacity.png \
+            assets/images/icons/icon_overlay.png \
+            assets/images/icons/icon_package.png \
+            assets/images/icons/icon_panel.png \
+            assets/images/icons/icon_payloads.png \
+            assets/images/icons/icon_pkg_file.png \
+            assets/images/icons/icon_plugins.png \
+            assets/images/icons/icon_queue.png \
+            assets/images/icons/icon_refresh.png \
+            assets/images/icons/icon_remote_play.png \
+            assets/images/icons/icon_reset.png \
+            assets/images/icons/icon_services.png \
+            assets/images/icons/icon_settings.png \
+            assets/images/icons/icon_sync.png \
+            assets/images/icons/icon_system.png \
+            assets/images/icons/icon_thermometer.png \
+            assets/images/icons/icon_title_ids.png \
+            assets/images/icons/icon_trash.png \
+            assets/images/icons/icon_update.png \
+            assets/images/icons/icon_usb.png \
+            assets/images/icons/icon_wrench.png \
+            assets/images/icons/logo.png \
+            assets/images/icons/logo_small.png \
+            assets/images/icons/qr_discord.png \
+            assets/images/icons/qr_donate.png \
+            assets/images/icons/qr_issues.png \
+            assets/images/logo_sicon.png; do
+        if [ ! -s "source/bootstrapper/$file" ]; then
+            mkdir -p "$(dirname "source/bootstrapper/$file")"
+            curl -fsSL --connect-timeout 20 --max-time 120 --retry 3 -o "source/bootstrapper/$file.part" "$base/$file" &&
+                mv "source/bootstrapper/$file.part" "source/bootstrapper/$file" || return 1
+        fi
+    done
+}
+
+fetch_image_assets || exit 1
 
 fetch_deps || exit 1
 
